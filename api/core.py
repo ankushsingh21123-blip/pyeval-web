@@ -42,10 +42,14 @@ def lint(code):
         ast.parse(code)
     except SyntaxError as e:
         return {"parses": False, "flags": ["does_not_parse"], "error": f"line {e.lineno}: {e.msg}"}
+    except (ValueError, RecursionError):
+        return {"parses": False, "flags": ["does_not_parse"]}
     return {"parses": True, "flags": pyeval.quality_flags(code)}
 
 def handle(conn, method, path, body):
     """Returns (status, json-able)."""
+    if method == "POST" and path == "/api/lint":
+        return 200, lint(body.get("code"))
     with conn.cursor() as c:
         if method == "GET" and path == "/api/health":
             c.execute("SELECT 1"); return 200, {"ok": True}
@@ -60,7 +64,7 @@ def handle(conn, method, path, body):
             return 200, [dict(id=r[0], task_id=r[1], label=r[2], passed=r[3], total=r[4], failure_modes=r[5], quality_flags=r[6], created_at=r[7].isoformat()) for r in c.fetchall()]
         if method == "POST" and path == "/api/runs":
             aid = body.get("answer_id")
-            if not isinstance(aid, int):
+            if type(aid) is not int or not 0 < aid <= 2147483647:
                 return 400, {"error": "answer_id (int) required"}
             c.execute("SELECT a.code,t.id,t.entrypoint,t.tests FROM answers a JOIN tasks t ON t.id=a.task_id WHERE a.id=%s", (aid,))
             row = c.fetchone()
@@ -74,6 +78,4 @@ def handle(conn, method, path, body):
             conn.commit()
             return 201, {"id": rid, "passed": rep["passed"], "total": rep["total"],
                          "failure_modes": rep["failure_modes"], "quality_flags": rep["quality_flags"]}
-    if method == "POST" and path == "/api/lint":
-        return 200, lint(body.get("code"))
     return 404, {"error": "not found"}

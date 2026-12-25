@@ -10,30 +10,79 @@ button{background:#1f6feb;color:#fff;border:0;border-radius:6px;padding:7px 12px
 textarea{width:100%;height:130px;font:13px ui-monospace,Menlo,monospace;border:1px solid #c8cdd3;border-radius:6px;padding:8px}
 .tw{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:520px;background:#fff}td,th{border-bottom:1px solid #e6e9ec;padding:7px 8px;text-align:left;font-size:14px}th{background:#f0f2f5}
 .bad{color:#b42318;font-weight:600}.ok{color:#067647;font-weight:600}.note{color:#555}#lintout{margin-left:8px}
-</style></head>
+button{min-height:44px;flex-shrink:0}button:disabled{opacity:.6}.row{overflow-wrap:anywhere}#notice{min-height:1.5em}</style></head>
 <body>
 <h1>pyeval web</h1>
 <p class="note">Runs fixed, pre-written candidate answers against test cases and stores results in Postgres. Code you paste below is only parsed (static lint), never executed.</p>
-<h2>Fixtures</h2><div id="tasks" class="card">loading...</div>
+<h2>Fixtures</h2><p id="notice" role="status"></p><button id="retry" hidden>Retry loading</button><div id="tasks" class="card">loading...</div>
 <h2>Lint a snippet (no execution)</h2>
-<textarea id="code">def rev(s):
+<textarea aria-label="Python snippet" maxlength="5000" id="code">def rev(s):
     try:
         return s[::-1]
     except:
-        return ''</textarea><br><button id="lint">Lint</button> <span id="lintout"></span>
+        return ''</textarea><br><button id="lint">Lint</button> <span role="status" id="lintout"></span>
 <h2>Recent runs</h2><div class="tw card"><table id="runs"><thead><tr><th>#</th><th>task</th><th>answer</th><th>passed</th><th>failure modes</th><th>flags</th></tr></thead><tbody></tbody></table></div>
 <script>
-async function api(p,o){const r=await fetch(p,o);return r.json()}
-async function load(){
- const tasks=await api('/api/tasks');
- document.getElementById('tasks').innerHTML=tasks.map(t=>'<h3>'+t.title+'</h3>'+t.answers.map(a=>'<div class="row"><span>'+a.label+'</span><button data-a="'+a.id+'">Run tests</button></div>').join('')).join('');
- document.querySelectorAll('button[data-a]').forEach(b=>b.onclick=async()=>{await api('/api/runs',{method:'POST',body:JSON.stringify({answer_id:+b.dataset.a})});runs()});
- runs()}
+const el=id=>document.getElementById(id);
+async function api(path,body){
+ const res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+ if(!res.ok)throw Error('Request failed');
+ return res.json();
+}
+function showError(message){
+ el('notice').textContent=message;
+ el('retry').hidden=false;
+}
 async function runs(){
- const rs=await api('/api/runs');
- document.querySelector('#runs tbody').innerHTML=rs.map(r=>'<tr><td>'+r.id+'</td><td>'+r.task_id+'</td><td>'+r.label+'</td><td class="'+(r.passed==r.total?'ok':'bad')+'">'+r.passed+'/'+r.total+'</td><td>'+r.failure_modes.join(', ')+'</td><td>'+r.quality_flags.join(', ')+'</td></tr>').join('')}
-document.getElementById('lint').onclick=async()=>{
- const o=await api('/api/lint',{method:'POST',body:JSON.stringify({code:document.getElementById('code').value})});
- document.getElementById('lintout').textContent=(o.parses?'parses':'does not parse')+'; flags: '+(o.flags.join(', ')||'none')}
+ const history=await api('runs');
+ document.querySelector('#runs tbody').replaceChildren(...history.map(r=>{
+  const tr=document.createElement('tr');
+  for(const value of [r.id,r.task_id,r.label,r.passed+'/'+r.total,r.failure_modes.join(', '),r.quality_flags.join(', ')]){
+   tr.insertCell().textContent=value;
+  }
+  tr.cells[3].className=r.passed===r.total?'ok':'bad';
+  return tr;
+ }));
+}
+async function run(id){
+ const buttons=document.querySelectorAll('#tasks button, #retry');
+ buttons.forEach(b=>b.disabled=true);
+ el('notice').textContent='Running tests…';
+ try{
+  const r=await api('runs',{answer_id:id});
+  el('notice').textContent='Saved run '+r.id+' · '+r.passed+' of '+r.total+' passed';
+  try{await runs();el('retry').hidden=true}
+  catch{showError('Run saved. Reload history to see it.')}
+ }catch{showError('Could not confirm the result. Reload history before running again.')}
+ finally{buttons.forEach(b=>b.disabled=false)}
+}
+async function load(){
+ el('retry').disabled=true;
+ try{
+  const tasks=await api('tasks');
+  const list=document.createDocumentFragment();
+  for(const task of tasks){
+   const title=document.createElement('h3');title.textContent=task.title;list.append(title);
+   for(const a of task.answers){
+    const row=document.createElement('div'),btn=document.createElement('button');
+    row.className='row';btn.textContent='Run tests';btn.setAttribute('aria-label','Run tests for '+a.label);
+    btn.onclick=()=>run(a.id);row.append(a.label,btn);list.append(row);
+   }
+  }
+  await runs();el('tasks').replaceChildren(list);el('notice').textContent='';el('retry').hidden=true;
+ }catch{showError('Could not load fixtures or history. Static lint is still available.')}
+ finally{el('retry').disabled=false}
+}
+el('retry').onclick=load;
+el('lint').onclick=async()=>{
+ const code=el('code').value;
+ el('lint').disabled=true;el('lintout').textContent='Checking…';
+ try{
+  const o=await api('lint',{code});
+  el('lintout').textContent=code!==el('code').value?'Snippet changed. Check again.':
+    (o.parses?'Parses':o.error||'Does not parse')+' · '+(o.flags.join(', ')||'No flags');
+ }catch{el('lintout').textContent='Lint unavailable. Retry when connected.'}
+ finally{el('lint').disabled=false}
+};
 load();
 </script></body></html>

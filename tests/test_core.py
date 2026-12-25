@@ -25,12 +25,21 @@ pg = pytest.mark.skipif(not DB, reason="needs Postgres (DATABASE_URL)")
 def conn():
     import psycopg2
     c = psycopg2.connect(DB)
-    with c.cursor() as cur:
-        cur.execute("DROP TABLE IF EXISTS runs, answers, tasks CASCADE")
-    c.commit()
-    core.init_db(c)
-    yield c
-    c.close()
+    # Each test gets a new schema. Never drop shared application tables.
+    import uuid
+    schema = "test_" + uuid.uuid4().hex
+    try:
+        with c.cursor() as cur:
+            cur.execute(f"CREATE SCHEMA {schema}")
+            cur.execute(f"SET search_path TO {schema}")
+        core.init_db(c)
+        yield c
+    finally:
+        c.rollback()
+        with c.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        c.commit()
+        c.close()
 
 @pg
 def test_tasks_listed(conn):
@@ -61,3 +70,12 @@ def test_run_rejects_client_code_and_bad_ids(conn):
     assert core.handle(conn, "POST", "/api/runs", {"code": "print(1)"})[0] == 400
     assert core.handle(conn, "POST", "/api/runs", {"answer_id": 99999})[0] == 404
     assert core.handle(conn, "GET", "/api/nope", {})[0] == 404
+
+def test_lint_does_not_require_database():
+    status, result = core.handle(None, "POST", "/api/lint", {"code": "def broken("})
+    assert status == 200 and not result["parses"]
+
+@pg
+def test_run_requires_positive_integer_id(conn):
+    for value in (True, False, -1, 0, 2**63, "1"):
+        assert core.handle(conn, "POST", "/api/runs", {"answer_id": value})[0] == 400

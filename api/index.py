@@ -10,22 +10,43 @@ def connect():
     global _ready
     conn = psycopg2.connect(os.environ["DATABASE_URL"])
     if not _ready:
-        core.init_db(conn); _ready = True
+        try:
+            core.init_db(conn)
+        except Exception:
+            conn.close()
+            raise
+        _ready = True
     return conn
 
 class handler(BaseHTTPRequestHandler):
     def _go(self, method):
+        path = self.path.split("?")[0]
         try:
             n = int(self.headers.get("content-length") or 0)
-            body = json.loads(self.rfile.read(n) or b"{}") if n <= 20000 else {}
-            if not isinstance(body, dict): body = {}
-            conn = connect()
-            try:
-                status, out = core.handle(conn, method, self.path.split("?")[0], body)
-            finally:
-                conn.close()
+            if n < 0:
+                raise ValueError
+            if n > 20000:
+                self.close_connection = True
+                return self._reply(413, {"error": "request too large"})
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            return self._reply(400, {"error": "expected a JSON object"})
+        try:
+            if method == "POST" and path == "/api/lint":
+                status, out = core.handle(None, method, path, body)
+            else:
+                conn = connect()
+                try:
+                    status, out = core.handle(conn, method, path, body)
+                finally:
+                    conn.close()
         except Exception:
             status, out = 500, {"error": "server error"}
+        self._reply(status, out)
+
+    def _reply(self, status, out):
         data = json.dumps(out).encode()
         self.send_response(status)
         self.send_header("content-type", "application/json")

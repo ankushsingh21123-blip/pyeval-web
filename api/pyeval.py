@@ -5,26 +5,31 @@ Each task has an id, entrypoint, and tests [{"args": [...], "expected": ...}].
 Each answer is {"task_id": ..., "code": "..."}; code runs in a subprocess with a timeout.
 """
 import argparse, json, subprocess, sys, tempfile, textwrap, os, ast
+from pathlib import Path
 
 RUNNER = textwrap.dedent('''
-    import json, sys, traceback
+    import contextlib, json, os, sys, traceback
+    from pathlib import Path
     ns = {}
     try:
-        exec(compile(open(sys.argv[1]).read(), "answer", "exec"), ns)
-        fn = ns[sys.argv[2]]
-        out = fn(*json.loads(sys.argv[3]))
-        print(json.dumps({"ok": True, "value": out}))
-    except BaseException:
-        print(json.dumps({"ok": False, "trace": traceback.format_exc()}))
+        # Keep answer output separate from the JSON result, even without a newline.
+        with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink):
+            exec(compile(Path(sys.argv[1]).read_text(encoding="utf-8"), "answer", "exec"), ns)
+            fn = ns[sys.argv[2]]
+            out = fn(*json.load(sys.stdin))
+        print(json.dumps({"ok": True, "value": out}, allow_nan=False))
+    except BaseException as exc:
+        print(json.dumps({"ok": False, "trace": traceback.format_exc(), "error_type": type(exc).__name__}))
 ''')
 
 def classify(res, expected):
     if res.get("timeout"):
         return "timeout"
     if not res["ok"]:
-        t = res["trace"]
+        trace = res.get("trace", "").strip().splitlines()
+        error_type = res.get("error_type") or (trace[-1].split(":", 1)[0] if trace else "")
         for name in ("SyntaxError", "NameError", "KeyError", "IndexError", "TypeError", "RecursionError"):
-            if name in t:
+            if name == error_type:
                 return name
         return "exception"
     return "pass" if res["value"] == expected else "wrong_answer"
@@ -32,9 +37,11 @@ def classify(res, expected):
 def run_case(code, entry, args, timeout=3):
     with tempfile.TemporaryDirectory() as d:
         a, r = os.path.join(d, "a.py"), os.path.join(d, "r.py")
-        open(a, "w").write(code); open(r, "w").write(RUNNER)
+        Path(a).write_text(code, encoding="utf-8")
+        Path(r).write_text(RUNNER, encoding="utf-8")
         try:
-            p = subprocess.run([sys.executable, r, a, entry, json.dumps(args)],
+            p = subprocess.run([sys.executable, "-I", "-X", "utf8", r, a, entry],
+                               input=json.dumps(args), encoding="utf-8",
                                capture_output=True, text=True, timeout=timeout)
             return json.loads(p.stdout.strip().splitlines()[-1])
         except subprocess.TimeoutExpired:
@@ -56,6 +63,13 @@ def quality_flags(code):
 
 def evaluate(tasks, answers):
     by_id = {t["id"]: t for t in tasks}
+    if len(by_id) != len(tasks):
+        raise ValueError("duplicate task id")
+    for answer in answers:
+        if answer["task_id"] not in by_id:
+            raise ValueError("answer references an unknown task")
+        if not isinstance(answer["code"], str):
+            raise ValueError("answer code must be text")
     report = []
     for ans in answers:
         t = by_id[ans["task_id"]]
@@ -74,10 +88,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("tasks"); ap.add_argument("answers"); ap.add_argument("-o")
     a = ap.parse_args()
-    rep = evaluate(json.load(open(a.tasks)), json.load(open(a.answers)))
+    try:
+        tasks, answers = [json.loads(Path(path).read_text(encoding="utf-8-sig"))
+                          for path in (a.tasks, a.answers)]
+        rep = evaluate(tasks, answers)
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        ap.error(f"invalid input: {exc}")
     for r in rep:
         print(f'{r["task_id"]}: {r["passed"]}/{r["total"]} modes={r["failure_modes"]} flags={r["quality_flags"]}')
-    if a.o: json.dump(rep, open(a.o, "w"), indent=2)
+    if a.o: Path(a.o).write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
 
 if __name__ == "__main__":
     main()
