@@ -47,10 +47,10 @@ async function runs(){
 async function run(id){
  const buttons=document.querySelectorAll('#tasks button, #retry');
  buttons.forEach(b=>b.disabled=true);
- el('notice').textContent='Running tests…';
+ el('notice').textContent='Running testsâ€¦';
  try{
   const r=await api('runs',{answer_id:id});
-  el('notice').textContent='Saved run '+r.id+' · '+r.passed+' of '+r.total+' passed';
+  el('notice').textContent='Saved run '+r.id+' Â· '+r.passed+' of '+r.total+' passed';
   try{await runs();el('retry').hidden=true}
   catch{showError('Run saved. Reload history to see it.')}
  }catch{showError('Could not confirm the result. Reload history before running again.')}
@@ -76,11 +76,11 @@ async function load(){
 el('retry').onclick=load;
 el('lint').onclick=async()=>{
  const code=el('code').value;
- el('lint').disabled=true;el('lintout').textContent='Checking…';
+ el('lint').disabled=true;el('lintout').textContent='Checkingâ€¦';
  try{
   const o=await api('lint',{code});
   el('lintout').textContent=code!==el('code').value?'Snippet changed. Check again.':
-    (o.parses?'Parses':o.error||'Does not parse')+' · '+(o.flags.join(', ')||'No flags');
+    (o.parses?'Parses':o.error||'Does not parse')+' Â· '+(o.flags.join(', ')||'No flags');
  }catch{el('lintout').textContent='Lint unavailable. Retry when connected.'}
  finally{el('lint').disabled=false}
 };
